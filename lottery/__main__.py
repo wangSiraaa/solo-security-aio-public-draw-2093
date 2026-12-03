@@ -10,6 +10,9 @@ Subcommands
   postpone-reopen    Deadline round with a missing original postpones, then reopens.
   reissue            Open a round twice (同轮重发) and show identical packets.
   shift              Print the single-witness-shift trade-off.
+  appeal             Re-judge a cross-round household block; seat or explain.
+  contested          Show both last-seat delivery strategies side by side.
+  swap-trap          Show a paper swap onto a relinquished initial winner.
   verify FILE        Verify a published package JSON from an outside reader.
   audit FILE         Classify a round from a published event-log JSON.
 """
@@ -203,6 +206,95 @@ def cmd_shift(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_appeal(args: argparse.Namespace) -> int:
+    from .appeal import AppealDesk, OfficeRecords, RejectionSlip, Seat
+    from .scenarios import build_cross_round_claim_case
+
+    svc = _svc()
+    case = build_cross_round_claim_case(svc)
+    rej = RejectionSlip(
+        "REJ-APPEAL", "乙", case["b_shared_winner"], case["shared_hh"],
+        "甲", case["a_shared_ticket"], case["shared_hh"],
+    )
+    rec = OfficeRecords(
+        class_id="乙班", next_class_id="次班",
+        attendance_permitted={case["b_shared_winner"], case["shared_hh"]},
+    )
+    rec.add_seat(Seat("SEAT-1", "乙班"))
+    desk = AppealDesk(svc, rec)
+    verdict = desk.judge(rej)
+    _print("re-judge: cross-round household claim cited")
+    print("cited 甲 round/ticket:", verdict.cited_round_id, verdict.cited_ticket_id)
+    print("乙 effective winners:", verdict.effective_winners)
+    print("verdict:", verdict.code, "-> wrongful block:", verdict.wrongful_block)
+    for r in verdict.reasons:
+        print("  -", r)
+    outcome = desk.resolve(rej, cutoff="2026-12-05")
+    _print("settled (lookup by rejection id)")
+    print("code:", outcome.code, "| class:", outcome.class_id, "| seat:", outcome.seat_id)
+    print("public seat map (no appellant shown):", desk.public_seat_map())
+    return 0 if verdict.wrongful_block and outcome.code == "SEATED_THIS_CLASS" else 1
+
+
+def cmd_contested(args: argparse.Namespace) -> int:
+    from .appeal import AppealDesk, OfficeRecords, RejectionSlip, Seat, WaitlistOrder
+    from .scenarios import build_cross_round_claim_case
+
+    for strategy in ("hold", "immediate"):
+        svc = _svc()
+        case = build_cross_round_claim_case(svc)
+        rej = RejectionSlip(
+            "REJ-LAST", "乙", case["b_shared_winner"], case["shared_hh"],
+            "甲", case["a_shared_ticket"], case["shared_hh"],
+        )
+        rec = OfficeRecords(
+            class_id="乙班", next_class_id="次班", makeup_quota=1,
+            attendance_permitted={case["b_shared_winner"], case["shared_hh"]},
+        )
+        rec.add_seat(Seat("LAST-SEAT", "乙班"))
+        desk = AppealDesk(svc, rec)
+        wl = WaitlistOrder("WL-1", "WAITER", "HW", "乙班")
+        report = desk.resolve_contested_last_seat(
+            rej, wl, strategy=strategy, cutoff="2026-12-05"
+        )
+        _print(f"strategy: {strategy}")
+        print("appellant ->", report["appellant"]["code"],
+              report["appellant"]["class_id"], report["appellant"]["seat_id"])
+        print("waitlister ->", report["waitlister"]["code"],
+              report["waitlister"]["class_id"], report["waitlister"]["seat_id"])
+    return 0
+
+
+def cmd_swap_trap(args: argparse.Namespace) -> int:
+    from .appeal import AppealDesk, OfficeRecords, RejectionSlip, Seat
+    from .scenarios import _open_escrow, build_round_with_relinquished_initial_winner
+
+    svc = _svc()
+    r = build_round_with_relinquished_initial_winner(svc, rid="乙T")
+    relinq = r["relinquished_initial_winner"]
+    eff = r["effective_winners"][0]
+    eff_hh = svc.rounds["乙T"].household_of(eff)
+    svc.claim("乙T", eff)
+    _open_escrow(svc, "甲T", [("X1", "GHH"), ("X2", "GT")], quota=2)
+    svc.claim("甲T", "X1")
+    orig = RejectionSlip("REJ-ORIG", "乙T", eff, eff_hh, "甲T", "X1", "GHH")
+    rec = OfficeRecords(class_id="乙T", attendance_permitted={eff, eff_hh})
+    rec.add_seat(Seat("S-OPEN", "乙T"))
+    desk = AppealDesk(svc, rec)
+    _print("genuine appeal on the real effective ticket")
+    print("verdict:", desk.judge(orig).code)
+    _print("paper swapped onto the relinquished initial winner")
+    out = desk.swap_to_initial_winner(orig, relinq)
+    print("swapped outcome:", out.code, "| seat:", repr(out.seat_id))
+    print("genuine wrong-block evidence preserved:",
+          desk.preserved_evidence("REJ-ORIG").code)
+    print("original ruling still queryable:", desk.outcome("REJ-ORIG").code)
+    print("current attendance permission revoked:", not desk.records.attendance_permitted)
+    print("no seat allotted; legitimate signed seat untouched:",
+          [s.status for s in desk.records.seats.values() if s.seat_id == "S-OPEN"])
+    return 0 if out.code != "SEATED_THIS_CLASS" and out.seat_id == "" else 1
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     pkg = load_package(args.file)
     res = verify_package(pkg)
@@ -230,6 +322,9 @@ def build_parser() -> argparse.ArgumentParser:
         ("postpone-reopen", cmd_postpone_reopen),
         ("reissue", cmd_reissue),
         ("shift", cmd_shift),
+        ("appeal", cmd_appeal),
+        ("contested", cmd_contested),
+        ("swap-trap", cmd_swap_trap),
     ]:
         sp = sub.add_parser(name)
         sp.set_defaults(func=fn)

@@ -171,3 +171,92 @@ def witness_shift_choice(shift: str) -> dict[str, Any]:
             "note": "opening-day sealing available; no prior two-cabinet custody",
         }
     raise ValueError(f"unknown shift {shift!r}")
+
+
+# ---------------------------------------------------------------------------
+# Appeal scenarios: a household claims in round 甲, applies for a seat in 乙.
+# ---------------------------------------------------------------------------
+
+
+def _open_escrow(svc, round_id, specs, quota):
+    """Create/commit/escrow/open an escrow round; return (parts, winners)."""
+    parts = make_participants(specs, source="escrow")
+    svc.create_round(
+        round_id, [p.as_ticket() for p in parts], quota, "sha256-order-v1", "escrow"
+    )
+    commit_all(svc, round_id, parts)
+    escrow_all(svc, round_id, parts)
+    svc.open_round(round_id, witness=f"w-{round_id}")
+    return parts, svc.winners(round_id)
+
+
+def build_cross_round_claim_case(svc, shared_hh="HM", other="HOTHER", b_other="HX"):
+    """Round 甲 seeds a real claim for ``shared_hh``; round 乙 has the same
+    household genuinely among its *effective* winners.
+
+    Returns everything an appeal needs, plus the losing sibling ticket in 乙
+    (which is *not* a 乙 seat) for the "claimed 甲 but no 乙 seat" test.
+    """
+    # 甲: exactly two households, quota 2 -> both households win.
+    a_parts, a_winners = _open_escrow(
+        svc, "甲",
+        [(f"A{i+1}", shared_hh if i == 0 else other) for i in range(2)],
+        quota=2,
+    )
+    hh_a = {p.ticket_id: p.household_id for p in a_parts}
+    a_shared_ticket = next(t for t in a_winners if hh_a[t] == shared_hh)
+    a_receipt = svc.claim("甲", a_shared_ticket)  # real 甲 claim
+
+    # 乙: exactly two households (shared_hh with a sibling + b_other), quota 2
+    # -> both households win; exactly one shared_hh ticket is effective.
+    b_parts, b_winners = _open_escrow(
+        svc, "乙",
+        [("B1", shared_hh), ("B2", shared_hh), ("B3", b_other)],
+        quota=2,
+    )
+    hh_b = {p.ticket_id: p.household_id for p in b_parts}
+    b_shared_winner = next(t for t in b_winners if hh_b[t] == shared_hh)
+    b_shared_loser = next(
+        p.ticket_id for p in b_parts
+        if p.household_id == shared_hh and p.ticket_id not in b_winners
+    )
+    b_receipt = svc.claim("乙", b_shared_winner)  # real 乙 seat signed
+
+    return {
+        "shared_hh": shared_hh,
+        "a_round": "甲",
+        "b_round": "乙",
+        "a_shared_ticket": a_shared_ticket,
+        "a_receipt": a_receipt,
+        "b_shared_winner": b_shared_winner,
+        "b_shared_loser": b_shared_loser,
+        "b_receipt": b_receipt,
+        "b_winners": b_winners,
+        "b_parts": b_parts,
+    }
+
+
+def build_round_with_relinquished_initial_winner(svc, rid="乙R"):
+    """Round 乙 with a real replacement: a seated initial winner gives up the
+    seat, so it is an *initial* winner but no longer an effective holder.
+
+    Returns the relinquished ticket (an initial winner) and current effective
+    winners (after the replacement).
+    """
+    specs = [
+        ("T1", "G1"), ("T2", "G2"), ("T3", "G3"),
+        ("T4", "G4"), ("T5", "G5"), ("T6", "G6"),
+    ]
+    parts, initial_winners = _open_escrow(svc, rid, specs, quota=2)
+    absent = initial_winners[0]
+    attended = {p.ticket_id for p in parts}
+    svc.replace(rid, [absent], attended=attended)
+    effective = svc.winners(rid)
+    assert absent not in effective, "relinquished winner should be replaced"
+    return {
+        "round_id": rid,
+        "relinquished_initial_winner": absent,
+        "initial_winners": initial_winners,
+        "effective_winners": effective,
+        "parts": parts,
+    }

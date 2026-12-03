@@ -58,6 +58,16 @@ from .service import (
     UploadError,
     WrongState,
 )
+from .appeal import (
+    AppealDesk,
+    OfficeRecords,
+    Outcome as AppealOutcome,
+    RejectionSlip,
+    Seat,
+    Verdict,
+    WaitlistOrder,
+    review_appeal,
+)
 
 __all__ = [
     "SHIFT_COVERS",
@@ -108,4 +118,12 @@ __all__ = [
     "RulesLocked",
     "UploadError",
     "WrongState",
+    "AppealDesk",
+    "OfficeRecords",
+    "AppealOutcome",
+    "RejectionSlip",
+    "Seat",
+    "Verdict",
+    "WaitlistOrder",
+    "review_appeal",
 ]
